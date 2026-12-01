@@ -12,10 +12,11 @@ Beide Screenshots zeigen Beispieldaten. Klick auf ein Bild, um es in voller Grö
 
 ## Was du mit Daymark machen kannst
 
-- **Gewohnheiten verfolgen.** Lege tägliche Gewohnheiten oder Wochenziele an, zum Beispiel dreimal Sport pro Woche. Antworte täglich mit Ja oder Nein. Das Wochenband zeigt deine Antworten, den Fortschritt zum Wochenziel und deine Serie.
-- **Kurz einchecken.** Beantworte bis zu fünf freiwillige Fragen zu Stimmung, Energie und deinem Befinden auf einer Skala von 1 bis 6. Der Check-in dauert etwa 30 Sekunden.
+- **Gewohnheiten verfolgen.** Lege tägliche Gewohnheiten, feste Wochentage oder flexible Wochenziele an. Das Wochenband zeigt deine Antworten, geplante Ruhetage, den Fortschritt zum Wochenziel und deine Serie.
+- **Kurz einchecken.** Wähle deine Stimmung in der Menüleiste. Die übrigen Fragen sind freiwillig. Mit **Für heute fertig** schließt du den Check-in ab und pausierst die übrigen Erinnerungen für diesen Tag.
 - **Tagebuch schreiben oder diktieren.** Getippter Text wird automatisch gespeichert. Beim Diktieren kannst du die deutsche Transkription vor dem Übernehmen prüfen. Dafür braucht Daymark Zugriff auf dein Mikrofon und lokale deutsche Spracherkennung.
-- **Frühere Tage öffnen.** Im Kalender findest du Gewohnheiten, Check-ins und Tagebucheinträge nach Datum. Du kannst Einträge nachlesen und ergänzen.
+- **Frühere Tage öffnen.** Im Verlauf findest du deine Einträge im Kalender. Suche dein Tagebuch nach Text oder Datum und exportiere alle Einträge oder deine Treffer als Markdown.
+- **Auf die Woche zurückblicken.** Der Wochenrückblick zeigt sieben Tage, erreichte Gewohnheitsziele und Platz für einen Vorsatz. Über die kommenden Tage kannst du Ruhetage planen.
 - **Die Statistik ansehen.** Vergleiche Gewohnheiten und Check-in-Antworten über 7, 30 oder 90 Tage und sieh, an wie vielen Tagen du Tagebuch geschrieben hast.
 - **Den Tagesstatus in der Menüleiste sehen.** Die Sonne rechts oben zeigt, wie viele Antworten noch offen sind. Über das Menü kommst du direkt zum Tagesblatt, zum Check-in oder zum Tagebuch.
 
@@ -33,11 +34,11 @@ Mit `./scripts/build.sh` baust du die App, ohne sie zu öffnen. Die Ergebnisse l
 
 ## Bedienung
 
-Bei täglichen Gewohnheiten zählen aufeinanderfolgende Ja-Tage. Bei einem Wochenziel zählen aufeinanderfolgende Wochen, in denen du dein Ziel erreicht hast. Die Woche beginnt am Montag. Ein offener aktueller Tag oder eine laufende Woche lässt die vorige Serie bestehen.
+Bei täglichen Gewohnheiten und festen Wochentagen zählen aufeinanderfolgende Ja-Antworten an geplanten Tagen. Ein Ruhetag unterbricht diese Serie nicht. Bei einem flexiblen Wochenziel bleibt die eingestellte Anzahl maßgeblich. Die Woche beginnt am Montag.
 
 Daymark startet mit einer hellen Oberfläche. Unter **Daymark → Einstellungen** kannst du „Dunkel“ oder „Wie macOS“ wählen und den Menüleistenstatus ein- oder ausblenden. Das Menü bleibt verfügbar, solange die App läuft, auch bei geschlossenem Fenster.
 
-Im Tab **Erinnerungen** kannst du mehrere tägliche Uhrzeiten für denselben Check-in einstellen. Ein Klick auf eine Mitteilung öffnet den heutigen Check-in. Wenn macOS die Mitteilungen blockiert, führt Daymark dich zu den passenden Systemeinstellungen.
+Im Tab **Erinnerungen** kannst du mehrere tägliche Uhrzeiten einstellen, die nächste geplante Mitteilung sehen und eine Testmitteilung auslösen. Wenn macOS die Mitteilungen blockiert, führt Daymark dich zu den passenden Systemeinstellungen. Über **Check-in wieder öffnen** kannst du den Tagesabschluss rückgängig machen.
 
 Für den **Autostart** lege die App dauerhaft im Ordner „Programme“ ab und öffne sie einmal von dort. Daymark meldet sich beim Start als Anmeldeobjekt an. Den Autostart kannst du in den Daymark-Einstellungen ausschalten. Je nach Systemeinstellung musst du ihn in macOS freigeben.
 
@@ -45,7 +46,9 @@ Im Tab **Avatar** kannst du dir eine kleine Illustration für die Seitenleiste e
 
 ## Lokale Daten
 
-Daymark speichert Gewohnheiten, Antworten und Tagebuchtexte in `~/Library/Application Support/Daymark/eintraege.json`. Eine Kopie dieser Datei genügt als Sicherung. Die App benötigt kein Konto. Die Diktierfunktion verarbeitet Audio auf dem Mac und legt keine Audiodateien ab.
+Daymark speichert Gewohnheiten, Antworten, Wochenvorsätze und Tagebuchtexte in `~/Library/Application Support/Daymark/eintraege.json`. Unter **Einstellungen → Daten** kannst du eine JSON-Sicherung speichern oder eine Sicherung zur Wiederherstellung öffnen. Die Vorschau zeigt, was ergänzt wird. Bei Konflikten bleiben vorhandene Angaben erhalten. Daymark liest dabei auch Sicherungen aus Version 0.4.
+
+Die App benötigt kein Konto. Die Diktierfunktion verarbeitet Audio auf dem Mac und legt keine Audiodateien ab.
 
 ## Technik
 

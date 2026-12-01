@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DaymarkSettings: View {
+    let store: DaybookStore
     @Binding var appearance: DaymarkAppearance
     @Binding var showMenuBarExtra: Bool
     @Binding var avatarSeed: Int
@@ -20,6 +21,8 @@ struct DaymarkSettings: View {
             .tabItem { Label("Autostart", systemImage: "power") }
             AvatarSettings(seed: $avatarSeed)
                 .tabItem { Label("Avatar", systemImage: "person.crop.circle") }
+            BackupView(store: store)
+                .tabItem { Label("Daten", systemImage: "externaldrive") }
         }
         .frame(width: 570, height: 458)
     }

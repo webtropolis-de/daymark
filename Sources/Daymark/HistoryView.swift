@@ -4,9 +4,11 @@ struct HistoryView: View {
     let store: DaybookStore
     let today: Day
     let onOpenDay: (Day) -> Void
+    let onOpenJournal: (Day) -> Void
 
     @State private var selectedDay: Day?
     @State private var monthAnchor: Day?
+    @State private var journalQuery = JournalArchiveQuery()
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: Palette { Palette(colorScheme) }
@@ -32,22 +34,31 @@ struct HistoryView: View {
         let recordedSet = Set(recorded)
 
         VStack(alignment: .leading, spacing: 24) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 18) {
-                    monthGrid(recorded: recordedSet)
-                        .frame(minWidth: 345, idealWidth: 376, maxWidth: 440)
-                    daySummary
-                        .frame(minWidth: 250, idealWidth: 270, maxWidth: .infinity, alignment: .leading)
+            JournalArchiveTools(
+                query: $journalQuery,
+                entries: JournalArchiveEntry.entries(in: store, through: today),
+                today: today,
+                onOpenJournal: onOpenJournal
+            )
+
+            if !journalQuery.isActive {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 18) {
+                        monthGrid(recorded: recordedSet)
+                            .frame(minWidth: 345, idealWidth: 376, maxWidth: 440)
+                        daySummary
+                            .frame(minWidth: 250, idealWidth: 270, maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        monthGrid(recorded: recordedSet)
+                        daySummary
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 18) {
-                    monthGrid(recorded: recordedSet)
-                    daySummary
+                if !recorded.isEmpty {
+                    recentDays(recorded.prefix(5))
                 }
-            }
-
-            if !recorded.isEmpty {
-                recentDays(recorded.prefix(5))
             }
         }
     }
@@ -175,6 +186,7 @@ struct HistoryView: View {
         let answered = store.answeredHabits(on: day)
         let completed = answered.count { store.answer(for: $0, on: day) == .yes }
         let moodCount = MoodQuestion.allCases.count { store.mood(for: $0, on: day) != nil }
+        let checkInComplete = store.isCheckInComplete(on: day)
         let journal = store.journal(on: day).trimmingCharacters(in: .whitespacesAndNewlines)
 
         return VStack(alignment: .leading, spacing: 16) {
@@ -183,7 +195,7 @@ struct HistoryView: View {
                 .foregroundStyle(palette.ink)
                 .accessibilityAddTraits(.isHeader)
 
-            if answered.isEmpty && moodCount == 0 && journal.isEmpty {
+            if answered.isEmpty && moodCount == 0 && !checkInComplete && journal.isEmpty {
                 HStack(spacing: 11) {
                     summaryIcon("calendar", tone: palette.butter)
                     Text("Für diesen Tag gibt es noch keine Einträge.")
@@ -212,8 +224,8 @@ struct HistoryView: View {
                         summaryRow("Gewohnheiten", icon: "checkmark.circle", tone: palette.accentWash, detail: "\(completed) erledigt · \(answered.count) beantwortet")
                     }
                 }
-                if moodCount > 0 {
-                    let completion = "\(moodCount) von \(MoodQuestion.allCases.count) beantwortet"
+                if moodCount > 0 || checkInComplete {
+                    let completion = checkInComplete ? "Abgeschlossen" : "\(moodCount) von \(MoodQuestion.allCases.count) beantwortet"
                     let feeling = store.mood(for: .feelings, on: day).map { "Stimmung \($0) von 6" }
                     summaryRow("Check-in", icon: "face.smiling", tone: palette.lilac, detail: [feeling, completion].compactMap { $0 }.joined(separator: "\n"))
                 }

@@ -4,32 +4,7 @@ import Observation
 @MainActor
 @Observable
 final class DaybookStore {
-    private struct Entry: Codable {
-        var answers: [UUID: HabitAnswer] = [:]
-        var moods: [MoodQuestion: Int] = [:]
-        var journal = ""
-
-        var isEmpty: Bool { answers.isEmpty && moods.isEmpty && journal.isEmpty }
-    }
-
-    private struct Snapshot: Codable {
-        var version = 1
-        var habits: [Habit] = []
-        var entries: [Day: Entry] = [:]
-
-        var isValid: Bool {
-            let habitIDs = Set(habits.map(\.id))
-            return habitIDs.count == habits.count && habits.allSatisfy(\.isValid) && entries.values.allSatisfy {
-                $0.answers.keys.allSatisfy(habitIDs.contains) && $0.moods.values.allSatisfy { (1...6).contains($0) }
-            }
-        }
-    }
-
-    private struct Version: Decodable {
-        let version: Int
-    }
-
-    private var snapshot = Snapshot()
+    private var snapshot = DaybookSnapshot()
     private let fileURL: URL
     @ObservationIgnored private var loadBlocked = false
     @ObservationIgnored private var recoveryMessage: String?
@@ -48,7 +23,9 @@ final class DaybookStore {
     }
 
     var habits: [Habit] { snapshot.habits }
-    var archiveDays: [Day] { snapshot.entries.keys.sorted(by: >) }
+    var archiveDays: [Day] {
+        snapshot.entries.compactMap { day, entry in entry.hasHistory ? day : nil }.sorted(by: >)
+    }
     var canRetrySaving: Bool { hasPendingSave && !loadBlocked }
 
     func activeHabits(on day: Day = .today) -> [Habit] {
@@ -99,8 +76,35 @@ final class DaybookStore {
     }
 
     func setAnswer(_ answer: HabitAnswer?, for habit: Habit, on day: Day = .today) {
-        guard activeIndex(for: habit, on: day) != nil, answer != self.answer(for: habit, on: day) else { return }
+        guard answer != self.answer(for: habit, on: day) else { return }
+        if answer != nil {
+            guard let index = activeIndex(for: habit, on: day),
+                  habits[index].isScheduled(on: day),
+                  !isRestDay(for: habit, on: day) else { return }
+        }
         editEntry(on: day) { $0.answers[habit.id] = answer }
+    }
+
+    func isRestDay(for habit: Habit, on day: Day) -> Bool {
+        snapshot.entries[day]?.restHabitIDs?.contains(habit.id) == true
+    }
+
+    func setRestDay(_ isRestDay: Bool, for habit: Habit, on day: Day) {
+        guard isRestDay != self.isRestDay(for: habit, on: day) else { return }
+        if isRestDay {
+            guard let index = activeIndex(for: habit, on: day),
+                  habits[index].isScheduled(on: day),
+                  answer(for: habit, on: day) == nil else { return }
+        }
+        editEntry(on: day, allowsFuture: true) { entry in
+            var rests = entry.restHabitIDs ?? []
+            if isRestDay {
+                rests.insert(habit.id)
+            } else {
+                rests.remove(habit.id)
+            }
+            entry.restHabitIDs = rests.isEmpty ? nil : rests
+        }
     }
 
     func mood(for question: MoodQuestion, on day: Day) -> Int? {
@@ -112,6 +116,15 @@ final class DaybookStore {
         editEntry(on: day) { $0.moods[question] = rating }
     }
 
+    func isCheckInComplete(on day: Day) -> Bool {
+        snapshot.entries[day]?.checkInComplete == true
+    }
+
+    func setCheckInComplete(_ complete: Bool, on day: Day) {
+        guard complete != isCheckInComplete(on: day) else { return }
+        editEntry(on: day) { $0.checkInComplete = complete }
+    }
+
     func journal(on day: Day) -> String {
         snapshot.entries[day]?.journal ?? ""
     }
@@ -119,6 +132,20 @@ final class DaybookStore {
     func setJournal(_ text: String, on day: Day = .today) {
         guard text != journal(on: day) else { return }
         editEntry(on: day) { $0.journal = text }
+    }
+
+    func weekOutlook(on day: Day) -> String {
+        snapshot.weekOutlooks?[day.monday] ?? ""
+    }
+
+    func setWeekOutlook(_ text: String, on day: Day) {
+        let monday = day.monday
+        let outlook = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
+        guard monday <= Day.today.monday, outlook != weekOutlook(on: monday) else { return }
+        var outlooks = snapshot.weekOutlooks ?? [:]
+        outlooks[monday] = outlook.isEmpty ? nil : outlook
+        snapshot.weekOutlooks = outlooks.isEmpty ? nil : outlooks
+        saveChanges()
     }
 
     func stats(for habit: Habit, through requestedDay: Day = .today) -> HabitStats {
@@ -130,36 +157,41 @@ final class DaybookStore {
         }
         let weeks = Dictionary(grouping: completed, by: \.monday)
 
-        let currentPeriod: Day
-        let interval: Int
+        let currentPeriod: Day?
+        let gracePeriod: Day?
+        let previousPeriod: (Day) -> Day?
         let achieved: [Day]
-        let stillOpen: Bool
         switch schedule {
-        case .daily:
-            currentPeriod = day
-            interval = 1
-            achieved = completed.filter { habit.schedule(on: $0) == .daily }
-            stillOpen = answer(for: habit, on: day) == nil
+        case .daily, .weekdays:
+            previousPeriod = { self.previousDueDay(before: $0, for: habit) }
+            let dueToday = schedule.includes(day.weekday)
+                && (habit.isActive(on: day) || answer(for: habit, on: day) != nil)
+                && !isRestDay(for: habit, on: day)
+            currentPeriod = dueToday ? day : previousPeriod(day)
+            gracePeriod = dueToday && answer(for: habit, on: day) == nil ? previousPeriod(day) : nil
+            achieved = completed.filter { date in
+                let schedule = habit.schedule(on: date)
+                return !schedule.isWeeklyGoal && schedule.includes(date.weekday)
+            }
         case .weekly:
             currentPeriod = day.monday
-            interval = 7
+            previousPeriod = { $0.adding(days: -7) }
+            gracePeriod = previousPeriod(day.monday)
             achieved = weeks.compactMap { (monday, dates) in
                 guard case .weekly(let target) = habit.schedule(on: monday), dates.count >= target else { return nil }
                 return monday
             }
-            stillOpen = true
         }
 
         var latest: Day?
         var streak = 0
         var bestStreak = 0
         for date in achieved.sorted() {
-            streak = latest == date.adding(days: -interval) ? streak + 1 : 1
+            streak = latest != nil && latest == previousPeriod(date) ? streak + 1 : 1
             bestStreak = max(bestStreak, streak)
             latest = date
         }
-        let previousPeriod = currentPeriod.adding(days: -interval)
-        let hasCurrentStreak = latest == currentPeriod || (stillOpen && latest == previousPeriod)
+        let hasCurrentStreak = latest != nil && (latest == currentPeriod || latest == gracePeriod)
 
         return HabitStats(
             streak: hasCurrentStreak ? streak : 0,
@@ -167,21 +199,14 @@ final class DaybookStore {
             weekCompleted: weeks[day.monday]?.count ?? 0,
             weekTarget: schedule.target,
             totalCompleted: completed.count,
-            isDaily: schedule == .daily
+            isDaily: !schedule.isWeeklyGoal
         )
     }
 
     func retrySaving() {
         guard canRetrySaving else { return }
         do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(snapshot).write(to: fileURL, options: .atomic)
+            try write(snapshot)
             hasPendingSave = false
             errorMessage = recoveryMessage
         } catch {
@@ -193,9 +218,22 @@ final class DaybookStore {
         habits.firstIndex { $0.id == habit.id && $0.isActive(on: day) }
     }
 
-    private func editEntry(on day: Day, _ edit: (inout Entry) -> Void) {
-        guard day <= .today else { return }
-        var entry = snapshot.entries[day] ?? Entry()
+    private func previousDueDay(before day: Day, for habit: Habit) -> Day? {
+        var candidate = day.adding(days: -1)
+        while candidate >= habit.startedOn {
+            let schedule = habit.schedule(on: candidate)
+            guard !schedule.isWeeklyGoal else { return nil }
+            if schedule.includes(candidate.weekday), !isRestDay(for: habit, on: candidate) {
+                return candidate
+            }
+            candidate = candidate.adding(days: -1)
+        }
+        return nil
+    }
+
+    private func editEntry(on day: Day, allowsFuture: Bool = false, _ edit: (inout DaybookEntry) -> Void) {
+        guard allowsFuture || day <= .today else { return }
+        var entry = snapshot.entries[day] ?? DaybookEntry()
         edit(&entry)
         snapshot.entries[day] = entry.isEmpty ? nil : entry
         saveChanges()
@@ -204,6 +242,15 @@ final class DaybookStore {
     private func saveChanges() {
         hasPendingSave = true
         retrySaving()
+    }
+
+    private func write(_ data: DaybookSnapshot) throws {
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try data.encoded().write(to: fileURL, options: .atomic)
     }
 
     private func load() {
@@ -217,14 +264,14 @@ final class DaybookStore {
             return
         }
 
-        let decoder = JSONDecoder()
-        if let header = try? decoder.decode(Version.self, from: data), header.version != 1 {
+        do {
+            snapshot = try DaybookSnapshot.decode(from: data)
+            return
+        } catch DaybookFileError.unsupportedVersion {
             blockWrites("Deine Einträge stammen aus einer anderen Daymark-Version. Öffne sie mit der passenden Version.")
             return
-        }
-        if let decoded = try? decoder.decode(Snapshot.self, from: data), decoded.isValid {
-            snapshot = decoded
-            return
+        } catch {
+            // Keep a copy of the damaged file before accepting any new entries.
         }
 
         let backupName = "eintraege-wiederherstellung-\(UUID().uuidString.prefix(8)).json"
@@ -241,5 +288,39 @@ final class DaybookStore {
     private func blockWrites(_ message: String) {
         loadBlocked = true
         errorMessage = message
+    }
+}
+
+extension DaybookStore {
+    func exportBackup() throws -> Data {
+        try ensureBackupAccess()
+        return try snapshot.encoded()
+    }
+
+    func previewBackup(_ data: Data) throws -> BackupPreview {
+        try ensureBackupAccess()
+        var candidate = snapshot
+        return candidate.mergeAddingMissing(from: try DaybookSnapshot.decode(from: data))
+    }
+
+    func restoreBackup(_ data: Data) throws {
+        try ensureBackupAccess()
+        var candidate = snapshot
+        let preview = candidate.mergeAddingMissing(from: try DaybookSnapshot.decode(from: data))
+        guard preview.hasChanges else { return }
+        do {
+            try write(candidate)
+        } catch {
+            throw DaybookFileError.restoreFailed
+        }
+        snapshot = candidate
+        hasPendingSave = false
+        errorMessage = recoveryMessage
+    }
+
+    private func ensureBackupAccess() throws {
+        guard !loadBlocked else {
+            throw DaybookFileError.unavailable(errorMessage ?? "Daymark kann deine Einträge gerade nicht öffnen.")
+        }
     }
 }

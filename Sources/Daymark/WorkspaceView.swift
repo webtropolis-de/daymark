@@ -185,13 +185,24 @@ struct WorkspaceView: View {
             JournalView(store: store, day: navigation.day)
                 .id(navigation.day)
         case .history:
-            HistoryView(store: store, today: navigation.today) {
-                navigation.day = $0
-                navigation.page = .daybook
+            HistoryView(
+                store: store,
+                today: navigation.today,
+                onOpenDay: { open($0, page: .daybook) },
+                onOpenJournal: { open($0, page: .journal) }
+            )
+        case .weekReview:
+            WeekReviewView(store: store, today: navigation.today, avatarSeed: avatarSeed) {
+                open($0, page: .daybook)
             }
         case .statistics:
             StatisticsView(store: store, today: navigation.today)
         }
+    }
+
+    private func open(_ day: Day, page: WorkspacePage) {
+        navigation.day = day
+        navigation.page = page
     }
 }
 

@@ -15,8 +15,10 @@ struct DaybookView: View {
 
     var body: some View {
         let habits = store.activeHabits(on: day)
-        let answered = habits.count { store.answer(for: $0, on: day) != nil }
+        let due = habits.filter { $0.isScheduled(on: day) && !store.isRestDay(for: $0, on: day) }
+        let answered = due.count { store.answer(for: $0, on: day) != nil }
         let moodCount = MoodQuestion.allCases.count { store.mood(for: $0, on: day) != nil }
+        let checkInComplete = store.isCheckInComplete(on: day)
 
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 13) {
@@ -26,16 +28,20 @@ struct DaybookView: View {
                             .font(Design.section)
                             .foregroundStyle(palette.ink)
                             .accessibilityAddTraits(.isHeader)
-                        if !habits.isEmpty {
+                        if !due.isEmpty {
                             HStack(spacing: 8) {
-                                Text("\(answered) von \(habits.count) beantwortet")
+                                Text("\(answered) von \(due.count) beantwortet")
                                     .font(.subheadline)
                                     .foregroundStyle(palette.muted)
-                                ProgressView(value: Double(answered), total: Double(habits.count))
+                                ProgressView(value: Double(answered), total: Double(due.count))
                                     .frame(width: 50)
                                     .tint(palette.accent)
                                     .accessibilityHidden(true)
                             }
+                        } else if !habits.isEmpty {
+                            Text("Für diesen Tag ist nichts geplant.")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.muted)
                         }
                     }
                     Spacer()
@@ -56,7 +62,8 @@ struct DaybookView: View {
             HStack(spacing: 12) {
                 shortcutCard(
                     page: .mood,
-                    detail: moodCount == 0 ? "\(MoodQuestion.allCases.count) kurze Fragen" : "\(moodCount) von \(MoodQuestion.allCases.count) beantwortet"
+                    detail: checkInComplete ? "Abgeschlossen"
+                        : moodCount == 0 ? "Stimmung und kurze Fragen" : "\(moodCount) von \(MoodQuestion.allCases.count) beantwortet"
                 )
                 shortcutCard(
                     page: .journal,
@@ -183,7 +190,7 @@ struct DaybookView: View {
         let schedule = habit.schedule(on: day)
         let stats = store.stats(for: habit, through: day)
         let frequency = switch schedule {
-        case .daily: "Täglich"
+        case .daily, .weekdays: schedule.title
         case .weekly: "\(stats.weekCompleted)/\(stats.weekTarget) diese Woche"
         }
 
@@ -206,25 +213,32 @@ struct DaybookView: View {
 
     private func weekMark(_ habit: Habit, date: Day) -> some View {
         let answer = store.answer(for: habit, on: date)
-        let available = date <= today && (habit.isActive(on: date) || answer != nil)
+        let scheduled = habit.isScheduled(on: date)
+        let rest = habit.isActive(on: date) && store.isRestDay(for: habit, on: date)
+        let available = answer != nil || rest || (scheduled && date <= today)
         let systemImage = switch answer {
         case .yes: "checkmark"
         case .no: "minus"
-        case nil: available ? "circle" : "line.diagonal"
+        case nil where rest: "moon.zzz"
+        case nil where scheduled: date <= today ? "circle" : "circle.dashed"
+        case nil: "line.diagonal"
         }
         let label = switch answer {
         case .yes: "Ja"
         case .no: "Nein"
-        case nil: available ? "Offen" : "Nicht verfügbar"
+        case nil where rest: "Ruhetag"
+        case nil where scheduled: date <= today ? "Offen" : "Geplant"
+        case nil: habit.isActive(on: date) ? "Nicht geplant" : "Nicht verfügbar"
         }
 
         return Image(systemName: systemImage)
-            .font(.system(size: answer == nil ? 8 : 10, weight: .semibold))
+            .font(.system(size: answer == nil && !rest ? 8 : 10, weight: .semibold))
             .foregroundStyle(answer == .yes ? palette.accent : palette.muted)
             .frame(width: 24, height: 24)
             .background {
-                if answer == .yes || date == day {
-                    RoundedRectangle(cornerRadius: 8).fill(answer == .yes ? palette.accentWash : palette.canvas)
+                if answer == .yes || rest || date == day {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(rest ? palette.lilac : answer == .yes ? palette.accentWash : palette.canvas)
                 }
             }
             .opacity(available ? 1 : 0.52)
@@ -233,15 +247,26 @@ struct DaybookView: View {
             .help("\(Design.shortDate(date)) · \(label)")
     }
 
+    @ViewBuilder
     private func responses(_ habit: Habit) -> some View {
         let current = store.answer(for: habit, on: day)
-        return HStack(spacing: 4) {
-            responseButton("Ja", answer: .yes, habit: habit, current: current)
-            responseButton("Nein", answer: .no, habit: habit, current: current)
+        let rest = store.isRestDay(for: habit, on: day)
+        if current == nil && (rest || !habit.isScheduled(on: day)) {
+            Text(rest ? "Ruhetag" : "Nicht geplant")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.muted)
+                .frame(width: 92, height: 28)
+                .background(rest ? palette.lilac : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("\(habit.name): \(rest ? "Ruhetag" : "Nicht geplant")")
+        } else {
+            HStack(spacing: 4) {
+                responseButton("Ja", answer: .yes, habit: habit, current: current)
+                responseButton("Nein", answer: .no, habit: habit, current: current)
+            }
+            .frame(width: 92)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("\(habit.name) erledigt?")
         }
-        .frame(width: 92)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(habit.name) erledigt?")
     }
 
     private func responseButton(_ label: String, answer: HabitAnswer, habit: Habit, current: HabitAnswer?) -> some View {
@@ -261,8 +286,14 @@ struct DaybookView: View {
     }
 
     private func habitMenu(_ habit: Habit) -> some View {
-        Menu {
+        let rest = store.isRestDay(for: habit, on: day)
+        return Menu {
             Button("Bearbeiten") { onEdit(.edit(habit)) }
+            if rest || (habit.isScheduled(on: day) && store.answer(for: habit, on: day) == nil) {
+                Button(rest ? "Ruhetag aufheben" : "Als Ruhetag markieren") {
+                    store.setRestDay(!rest, for: habit, on: day)
+                }
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .frame(width: 24, height: 24)
@@ -271,7 +302,7 @@ struct DaybookView: View {
         .menuStyle(.borderlessButton)
         .frame(width: 26)
         .accessibilityLabel("Optionen für \(habit.name)")
-        .help("Gewohnheit bearbeiten")
+        .help("Optionen für \(habit.name)")
         .disabled(habit.archivedOn != nil)
     }
 

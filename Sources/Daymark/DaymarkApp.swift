@@ -8,6 +8,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     case mood = "Check-in"
     case journal = "Tagebuch"
     case history = "Verlauf"
+    case weekReview = "Wochenrückblick"
     case statistics = "Statistik"
 
     var id: Self { self }
@@ -18,6 +19,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .mood: "face.smiling"
         case .journal: "book.closed"
         case .history: "clock.arrow.circlepath"
+        case .weekReview: "calendar.badge.checkmark"
         case .statistics: "chart.xyaxis.line"
         }
     }
@@ -28,12 +30,16 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .mood: "2"
         case .journal: "3"
         case .history: "4"
+        case .weekReview: "6"
         case .statistics: "5"
         }
     }
 
     var showsDayControls: Bool {
-        self != .history && self != .statistics
+        switch self {
+        case .daybook, .mood, .journal: true
+        case .history, .weekReview, .statistics: false
+        }
     }
 }
 
@@ -120,22 +126,38 @@ final class WorkspaceNavigation {
 final class DaymarkLifecycle: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var openWindow: OpenWindowAction?
     private var navigation: WorkspaceNavigation?
+    private var store: DaybookStore?
     private var wantsCheckIn = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
-        ReminderSettings.reconcileAtLaunch()
         LoginItemSettings.reconcileAtLaunch()
     }
 
-    func connectWindow(_ action: OpenWindowAction, navigation: WorkspaceNavigation) {
+    func bindStore(_ store: DaybookStore) {
+        guard self.store !== store else { return }
+        self.store = store
+        ReminderSettings.reconcileAtLaunch(store: store)
+    }
+
+    func connectWindow(_ action: OpenWindowAction, navigation: WorkspaceNavigation, store: DaybookStore) {
         openWindow = action
         self.navigation = navigation
+        bindStore(store)
         if wantsCheckIn { openDailyCheckIn() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store != nil, ReminderSettings.needsCheckInScheduleUpdate else { return .terminateNow }
+        Task { @MainActor in
+            await ReminderSettings.finishCheckInScheduleUpdate()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -148,14 +170,20 @@ final class DaymarkLifecycle: NSObject, NSApplicationDelegate, UNUserNotificatio
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        let identifier = notification.request.identifier
+        let completed = await MainActor.run {
+            ReminderSettings.isScheduledCheckInReminder(identifier: identifier)
+                && store?.isCheckInComplete(on: .today) == true
+        }
+        return completed ? [] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              ReminderPlan.owns(response.notification.request.identifier) else { return }
         await openDailyCheckIn()
     }
 
@@ -184,7 +212,7 @@ struct DaymarkApp: App {
     var body: some Scene {
         Window("Daymark", id: WorkspaceNavigation.windowID) {
             WorkspaceView(store: store, navigation: navigation, avatarSeed: avatarSeed) { action in
-                lifecycle.connectWindow(action, navigation: navigation)
+                lifecycle.connectWindow(action, navigation: navigation, store: store)
             }
                 .frame(minWidth: 780, minHeight: 580)
                 .environment(\.locale, Design.german)
@@ -211,16 +239,17 @@ struct DaymarkApp: App {
         menuBarExtra
 
         Settings {
-            DaymarkSettings(appearance: $appearance, showMenuBarExtra: $showMenuBarExtra, avatarSeed: $avatarSeed)
+            DaymarkSettings(store: store, appearance: $appearance, showMenuBarExtra: $showMenuBarExtra, avatarSeed: $avatarSeed)
                 .environment(\.locale, Design.german)
                 .preferredColorScheme(appearance.colorScheme)
+                .onAppear { lifecycle.bindStore(store) }
         }
     }
 
     private var menuBarExtra: some Scene {
         let status = DaymarkTodayStatus(store: store, on: navigation.today)
         return MenuBarExtra(isInserted: $showMenuBarExtra) {
-            DaymarkStatusMenu(status: status, navigation: navigation)
+            DaymarkStatusMenu(status: status, navigation: navigation, store: store)
         } label: {
             Label(status.menuTitle, systemImage: status.remaining == 0 ? "sun.horizon.fill" : "sun.horizon")
                 .labelStyle(.titleAndIcon)

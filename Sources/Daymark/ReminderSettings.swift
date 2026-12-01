@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Observation
 import SwiftUI
 import UserNotifications
@@ -56,36 +57,59 @@ struct ReminderSettings: View {
                     ProgressView().controlSize(.small)
                 }
             }
-            .disabled(scheduler.busy)
+            .disabled(scheduler.busy || scheduler.testing)
 
             if draftLoaded {
                 Section("Mitteilungen") {
                     status
+                    if let nextReminder = scheduler.nextReminder {
+                        LabeledContent(
+                            "Nächste Erinnerung",
+                            value: nextReminder.formatted(.dateTime.weekday(.wide).day().month(.abbreviated).hour().minute().locale(Design.german))
+                        )
+                    }
 
                     HStack {
                         Button(saveTitle) {
                             Task { await scheduler.enable(times: draftTimes) }
                         }
-                        .disabled(scheduler.busy || draft.isEmpty || hasDuplicateTimes || !canSave)
+                        .disabled(scheduler.busy || scheduler.testing || draft.isEmpty || hasDuplicateTimes || !canSave)
 
                         if scheduler.isEnabled {
                             Button("Erinnerungen ausschalten") {
                                 Task { await scheduler.disable() }
                             }
-                            .disabled(scheduler.busy)
+                            .disabled(scheduler.busy || scheduler.testing)
                         }
                     }
 
                     if scheduler.permission == .denied || scheduler.alertsDisabled {
                         Button("Mitteilungseinstellungen öffnen", action: openNotificationSettings)
                     }
+
+                    Button("Testmitteilung senden") {
+                        Task { await scheduler.sendTestNotification() }
+                    }
+                    .disabled(scheduler.busy || scheduler.testing || scheduler.permission == .denied)
+
+                    if let message = scheduler.testMessage {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
         .task { await scheduler.refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await scheduler.refresh() }
+        .task(id: scheduler.nextReminder) {
+            guard let nextReminder = scheduler.nextReminder else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, nextReminder.timeIntervalSinceNow + 1)))
+            } catch {
+                return
+            }
+            await scheduler.refresh()
         }
         .onChange(of: scheduler.loaded, initial: true) {
             guard scheduler.loaded, !draftLoaded else { return }
@@ -94,8 +118,25 @@ struct ReminderSettings: View {
         }
     }
 
-    static func reconcileAtLaunch() {
-        Task { await ReminderScheduler.shared.refresh() }
+    static func reconcileAtLaunch(store: DaybookStore) {
+        ReminderScheduler.shared.bind(to: store)
+    }
+
+    static var needsCheckInScheduleUpdate: Bool {
+        ReminderScheduler.shared.needsCheckInScheduleUpdate
+    }
+
+    static func finishCheckInScheduleUpdate() async {
+        let scheduler = ReminderScheduler.shared
+        Task { await scheduler.refresh() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while scheduler.needsCheckInScheduleUpdate && scheduler.error == nil && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    nonisolated static func isScheduledCheckInReminder(identifier: String) -> Bool {
+        ReminderPlan.owns(identifier)
     }
 
     private var canSave: Bool {
@@ -123,6 +164,8 @@ struct ReminderSettings: View {
             Label("Mitteilungen sind erlaubt. Aktiviere in macOS einen Hinweisstil, wenn du Banner sehen möchtest.", systemImage: "bell")
         } else if scheduler.isEnabled && scheduler.permission == .notDetermined {
             Label("Die Freigabe steht noch aus. Bitte fordere sie erneut an.", systemImage: "bell.badge")
+        } else if scheduler.scheduledCount > 0 && scheduler.completedToday {
+            Label("Check-in abgeschlossen. Die Erinnerungen gehen morgen weiter.", systemImage: "checkmark.circle")
         } else if scheduler.scheduledCount > 0 {
             let count = scheduler.scheduledCount
             Label(
@@ -190,7 +233,13 @@ private final class ReminderScheduler {
     private let center = UNUserNotificationCenter.current()
     private let defaults = UserDefaults.standard
     private let key = "daymark.reminders"
-    private let identifier = "daymark.daily-check-in"
+    private let testIdentifier = "daymark.reminder-test"
+    @ObservationIgnored private weak var store: DaybookStore?
+    @ObservationIgnored private var calendarUpdates: AnyCancellable?
+    @ObservationIgnored private var observingStore = false
+    @ObservationIgnored private var observedCompletedDay: Day?
+    @ObservationIgnored private var scheduledForCompletedDay: Day?
+    @ObservationIgnored private var refreshQueued = false
 
     private(set) var permission: UNAuthorizationStatus = .notDetermined
     private(set) var alertsDisabled = false
@@ -200,9 +249,90 @@ private final class ReminderScheduler {
     private(set) var error: String?
     private(set) var busy = false
     private(set) var loaded = false
+    private(set) var nextReminder: Date?
+    private(set) var testMessage: String?
+    private(set) var testing = false
+
+    var completedToday: Bool { store?.isCheckInComplete(on: .today) == true }
+
+    var needsCheckInScheduleUpdate: Bool {
+        isEnabled && canSchedule && scheduledForCompletedDay != (completedToday ? Day.today : nil)
+    }
+
+    func bind(to store: DaybookStore) {
+        guard self.store !== store else { return }
+        self.store = store
+        let center = NotificationCenter.default
+        calendarUpdates = Publishers.MergeMany([
+            center.publisher(for: .NSCalendarDayChanged),
+            center.publisher(for: .NSSystemTimeZoneDidChange),
+            center.publisher(for: .NSSystemClockDidChange),
+            center.publisher(for: NSApplication.didBecomeActiveNotification),
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+        ])
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in
+            Task { await self?.refresh() }
+        }
+        observeCompletion()
+        Task { await refresh() }
+    }
+
+    private func observeCompletion() {
+        guard !observingStore, store != nil else { return }
+        observingStore = true
+        let day = withObservationTracking {
+            completedToday ? Day.today : nil
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.observingStore = false
+                self.observeCompletion()
+            }
+        }
+        if day != observedCompletedDay {
+            observedCompletedDay = day
+            Task { await refresh() }
+        }
+    }
 
     func refresh() async {
+        guard !busy else {
+            refreshQueued = true
+            return
+        }
         await update()
+    }
+
+    func sendTestNotification() async {
+        guard !busy, !testing else { return }
+        testing = true
+        testMessage = nil
+        defer { testing = false }
+
+        do {
+            setPermission(await center.notificationSettings())
+            if permission == .notDetermined {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+                setPermission(await center.notificationSettings())
+                if canSchedule { await refresh() }
+            }
+            guard canSchedule else {
+                testMessage = "Erlaube Mitteilungen für Daymark, um eine Testmitteilung zu erhalten."
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Daymark-Testmitteilung"
+            content.body = "So sieht eine Mitteilung von Daymark aus."
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+            center.removeDeliveredNotifications(withIdentifiers: [testIdentifier])
+            try await center.add(UNNotificationRequest(identifier: testIdentifier, content: content, trigger: trigger))
+            testMessage = "Die Testmitteilung wurde eingeplant."
+        } catch {
+            setPermission(await center.notificationSettings())
+            testMessage = "Die Testmitteilung konnte nicht eingeplant werden."
+        }
     }
 
     func enable(times: [Int]) async {
@@ -231,10 +361,14 @@ private final class ReminderScheduler {
         defer {
             busy = false
             loaded = true
+            if refreshQueued {
+                refreshQueued = false
+                Task { await refresh() }
+            }
         }
 
         let pending = await center.pendingNotificationRequests().filter { request in
-            request.identifier == identifier || request.identifier.hasPrefix(identifier + ".")
+            ReminderPlan.owns(request.identifier)
         }
 
         if let saved = defaults.dictionary(forKey: key),
@@ -249,7 +383,8 @@ private final class ReminderScheduler {
 
         let settings = await center.notificationSettings()
         setPermission(settings)
-        scheduledCount = canSchedule ? pending.count : 0
+        scheduledCount = canSchedule ? ReminderClock.normalized(pending.compactMap(time(of:))).count : 0
+        nextReminder = canSchedule ? pending.compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }.min() : nil
 
         do {
             if isEnabled && requestPermission && permission == .notDetermined {
@@ -261,6 +396,7 @@ private final class ReminderScheduler {
             setPermission(await center.notificationSettings())
             if permission == .denied {
                 scheduledCount = 0
+                nextReminder = nil
             } else {
                 self.error = "Die Erinnerungen konnten nicht aktualisiert werden. Versuche es erneut."
             }
@@ -288,26 +424,44 @@ private final class ReminderScheduler {
         if !isEnabled {
             center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
             scheduledCount = 0
+            nextReminder = nil
+            scheduledForCompletedDay = nil
             return
         }
         guard canSchedule else {
             scheduledCount = 0
+            nextReminder = nil
             return
         }
 
-        let desired = Set(times.map { identifier(for: $0) })
+        let now = Date.now
+        let day = Day(now)
+        let completed = store?.isCheckInComplete(on: day) == true
+        let plan = ReminderPlan.requests(
+            times: times,
+            now: now,
+            calendar: .current,
+            checkInComplete: completed
+        )
+        let desired = Set(plan.map(\.identifier))
         let existing = Dictionary(uniqueKeysWithValues: pending.map { ($0.identifier, $0) })
         let obsolete = pending.map(\.identifier).filter { !desired.contains($0) }
         var added: [String] = []
+        var next: Date?
 
         do {
-            for minute in times {
-                let key = identifier(for: minute)
-                if let request = existing[key], time(of: request) == minute, request.trigger?.repeats == true {
+            for entry in plan {
+                let trigger = UNCalendarNotificationTrigger(dateMatching: entry.components, repeats: entry.repeats)
+                if let date = trigger.nextTriggerDate(), next.map({ date < $0 }) ?? true {
+                    next = date
+                }
+                if let previous = existing[entry.identifier]?.trigger as? UNCalendarNotificationTrigger,
+                   previous.dateComponents == entry.components,
+                   previous.repeats == entry.repeats {
                     continue
                 }
-                try await center.add(request(at: minute, identifier: key))
-                if existing[key] == nil { added.append(key) }
+                try await center.add(request(identifier: entry.identifier, trigger: trigger))
+                if existing[entry.identifier] == nil { added.append(entry.identifier) }
             }
         } catch {
             center.removePendingNotificationRequests(withIdentifiers: added)
@@ -315,21 +469,17 @@ private final class ReminderScheduler {
         }
 
         center.removePendingNotificationRequests(withIdentifiers: obsolete)
-        scheduledCount = desired.count
+        scheduledCount = times.count
+        nextReminder = next
+        scheduledForCompletedDay = completed ? day : nil
     }
 
-    private func identifier(for minute: Int) -> String {
-        "\(identifier).\(minute)"
-    }
-
-    private func request(at minute: Int, identifier: String) -> UNNotificationRequest {
+    private func request(identifier: String, trigger: UNCalendarNotificationTrigger) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = "Dein Check-in"
         content.body = "Zeit für einen kurzen Blick auf deinen Tag."
         content.sound = .default
 
-        let time = DateComponents(hour: minute / 60, minute: minute % 60)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: time, repeats: true)
         return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
     }
 }

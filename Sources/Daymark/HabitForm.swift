@@ -1,12 +1,21 @@
 import SwiftUI
 
 struct HabitForm: View {
+    private enum Rhythm: String, CaseIterable, Identifiable {
+        case daily = "Täglich"
+        case weekdays = "Feste Tage"
+        case weekly = "Wochenziel"
+
+        var id: Self { self }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var nameFocused: Bool
     @State private var name: String
-    @State private var weekly: Bool
+    @State private var rhythm: Rhythm
     @State private var target: Int
+    @State private var weekdays: Set<Weekday>
     @State private var showArchiveConfirmation = false
 
     let store: DaybookStore
@@ -21,16 +30,38 @@ struct HabitForm: View {
         self.onSave = onSave
         _name = State(initialValue: habit?.name ?? "")
         let schedule = habit?.plannedSchedule ?? habit?.schedule ?? .daily
-        if case let .weekly(goal) = schedule {
-            _weekly = State(initialValue: true)
-            _target = State(initialValue: goal)
-        } else {
-            _weekly = State(initialValue: false)
+        switch schedule {
+        case .daily:
+            _rhythm = State(initialValue: .daily)
             _target = State(initialValue: 3)
+            _weekdays = State(initialValue: [])
+        case let .weekly(goal):
+            _rhythm = State(initialValue: .weekly)
+            _target = State(initialValue: goal)
+            _weekdays = State(initialValue: [])
+        case let .weekdays(days):
+            _rhythm = State(initialValue: .weekdays)
+            _target = State(initialValue: 3)
+            _weekdays = State(initialValue: days)
         }
     }
 
-    private var schedule: HabitSchedule { weekly ? .weekly(target) : .daily }
+    private var schedule: HabitSchedule {
+        switch rhythm {
+        case .daily: .daily
+        case .weekdays: .weekdays(weekdays)
+        case .weekly: .weekly(target)
+        }
+    }
+
+    private var rhythmDescription: String {
+        switch rhythm {
+        case .daily: "Die Gewohnheit ist jeden Tag geplant."
+        case .weekdays: "Nur die gewählten Tage zählen für deine Serie."
+        case .weekly: "Du kannst jeden Tag antworten. Für deine Serie zählt das Wochenziel."
+        }
+    }
+
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var palette: Palette { Palette(colorScheme) }
 
@@ -54,25 +85,37 @@ struct HabitForm: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Rhythmus", selection: $weekly) {
-                    Text("Täglich").tag(false)
-                    Text("Wochenziel").tag(true)
+                Picker("Rhythmus", selection: $rhythm) {
+                    ForEach(Rhythm.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .accessibilityLabel("Rhythmus")
 
-                if weekly {
+                if rhythm == .weekly {
                     Stepper("Mindestens \(target)× pro Woche", value: $target, in: 1...7)
                         .accessibilityLabel("Wochenziel")
                         .accessibilityValue("\(target) Tage pro Woche")
                 }
-                Text(weekly ? "Du antwortest jeden Tag. Für deine Serie zählt das Wochenziel." : "Jedes Ja verlängert deine Tages-Serie.")
+                if rhythm == .weekdays {
+                    HStack(spacing: 5) {
+                        ForEach(Weekday.allCases) { day in
+                            Toggle(day.shortTitle, isOn: weekdaySelection(day))
+                                .toggleStyle(.button)
+                                .accessibilityLabel(day.title)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Geplante Wochentage")
+                }
+                Text(rhythmDescription)
                     .font(.callout)
                     .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let habit, schedule != habit.schedule {
+                if let habit, schedule.isValid, schedule != habit.schedule {
                     let start = store.scheduleEditStartsOn(for: habit, on: today)
                     Text("Der neue Rhythmus gilt ab \(Design.dateLabel(start)).")
                         .font(.callout)
@@ -89,7 +132,7 @@ struct HabitForm: View {
                     .keyboardShortcut(.cancelAction)
                 Button(habit == nil ? "Hinzufügen" : "Sichern", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(cleanName.isEmpty || cleanName.count > 80)
+                    .disabled(cleanName.isEmpty || cleanName.count > 80 || !schedule.isValid)
             }
         }
         .padding(24)
@@ -103,6 +146,18 @@ struct HabitForm: View {
             }
         } message: { habit in
             Text("„\(habit.name)“ verschwindet aus den täglichen Fragen. Bisherige Antworten bleiben im Verlauf.")
+        }
+    }
+
+    private func weekdaySelection(_ day: Weekday) -> Binding<Bool> {
+        Binding {
+            weekdays.contains(day)
+        } set: { selected in
+            if selected {
+                weekdays.insert(day)
+            } else {
+                weekdays.remove(day)
+            }
         }
     }
 

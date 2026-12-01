@@ -41,10 +41,12 @@ struct Day: Hashable, Comparable, Codable, Identifiable, CodingKeyRepresentable,
     var date: Date { Self.localCalendar.date(from: components) ?? utcDate }
     private var utcDate: Date { Self.utcCalendar.date(from: components)! }
 
-    var monday: Day {
-        let weekday = Self.utcCalendar.component(.weekday, from: utcDate)
-        return adding(days: -((weekday + 5) % 7))
+    var weekday: Weekday {
+        let calendarWeekday = Self.utcCalendar.component(.weekday, from: utcDate)
+        return Weekday.allCases[(calendarWeekday + 5) % 7]
     }
+
+    var monday: Day { adding(days: 1 - weekday.rawValue) }
 
     func adding(days: Int) -> Day {
         let date = Self.utcCalendar.date(byAdding: .day, value: days, to: utcDate)!
@@ -82,14 +84,47 @@ struct Day: Hashable, Comparable, Codable, Identifiable, CodingKeyRepresentable,
     }
 }
 
+enum Weekday: Int, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case monday = 1, tuesday, wednesday, thursday, friday, saturday, sunday
+
+    var id: Self { self }
+
+    var shortTitle: String {
+        switch self {
+        case .monday: "Mo"
+        case .tuesday: "Di"
+        case .wednesday: "Mi"
+        case .thursday: "Do"
+        case .friday: "Fr"
+        case .saturday: "Sa"
+        case .sunday: "So"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .monday: "Montag"
+        case .tuesday: "Dienstag"
+        case .wednesday: "Mittwoch"
+        case .thursday: "Donnerstag"
+        case .friday: "Freitag"
+        case .saturday: "Samstag"
+        case .sunday: "Sonntag"
+        }
+    }
+}
+
 enum HabitSchedule: Codable, Equatable, Sendable {
     case daily
     case weekly(Int)
+    case weekdays(Set<Weekday>)
 
     var title: String {
         switch self {
         case .daily: "Täglich"
         case .weekly(let count): "\(count)-mal pro Woche"
+        case .weekdays(let days):
+            Weekday.allCases.filter { days.contains($0) }.map(\.shortTitle).joined(separator: ", ")
         }
     }
 
@@ -97,10 +132,23 @@ enum HabitSchedule: Codable, Equatable, Sendable {
         switch self {
         case .daily: 7
         case .weekly(let count): count
+        case .weekdays(let days): days.count
         }
     }
 
     var isValid: Bool { (1...7).contains(target) }
+
+    var isWeeklyGoal: Bool {
+        if case .weekly = self { return true }
+        return false
+    }
+
+    func includes(_ weekday: Weekday) -> Bool {
+        switch self {
+        case .daily, .weekly: true
+        case .weekdays(let days): days.contains(weekday)
+        }
+    }
 }
 
 enum HabitAnswer: String, Codable, Sendable {
@@ -142,6 +190,10 @@ struct Habit: Codable, Identifiable, Equatable, Sendable {
 
     func isActive(on day: Day) -> Bool {
         startedOn <= day && (archivedOn.map { day < $0 } ?? true)
+    }
+
+    func isScheduled(on day: Day) -> Bool {
+        isActive(on: day) && schedule(on: day).includes(day.weekday)
     }
 
     mutating func changeSchedule(to newSchedule: HabitSchedule, on day: Day, startsImmediately: Bool) {

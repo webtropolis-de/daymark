@@ -33,7 +33,8 @@ struct StatisticsSnapshot {
         var segment = 0
 
         for (index, day) in periodDays.enumerated() {
-            let hasCheckIn = MoodQuestion.allCases.contains { store.mood(for: $0, on: day) != nil }
+            let hasCheckIn = store.isCheckInComplete(on: day)
+                || MoodQuestion.allCases.contains { store.mood(for: $0, on: day) != nil }
             let hasJournal = !store.journal(on: day).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if hasCheckIn { checkedIn += 1 }
             if hasJournal { daysWritten += 1 }
@@ -100,7 +101,8 @@ struct HabitPeriodStatistics: Identifiable {
         for day in days {
             let answer = store.answer(for: habit, on: day)
             // A response saved earlier on the archive date remains part of the history.
-            guard answer != nil || habit.isActive(on: day) else { continue }
+            let scheduled = habit.isScheduled(on: day) && !store.isRestDay(for: habit, on: day)
+            guard answer != nil || scheduled else { continue }
             totals.record(answer)
             answersByWeek[day.monday, default: Answers()].record(answer)
         }

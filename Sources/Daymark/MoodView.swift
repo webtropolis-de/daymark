@@ -14,9 +14,10 @@ struct MoodView: View {
 
     var body: some View {
         let answered = questions.count { store.mood(for: $0, on: day) != nil }
+        let isComplete = store.isCheckInComplete(on: day)
 
         VStack(alignment: .leading, spacing: 13) {
-            introduction(answered)
+            introduction(answered, isComplete: isComplete)
 
             VStack(spacing: 9) {
                 ForEach(questions) { question in
@@ -27,9 +28,6 @@ struct MoodView: View {
                         palette: palette
                     ) { value in
                         store.setMood(value, for: question, on: day)
-                        if day == .today, answer == nil, value != nil, answered == questions.count - 1 {
-                            completionPlayID += 1
-                        }
                     }
                 }
             }
@@ -37,23 +35,37 @@ struct MoodView: View {
         .onChange(of: day) { completionPlayID = 0 }
     }
 
-    private func introduction(_ answered: Int) -> some View {
-        HStack(spacing: 18) {
-            Text("Etwa 30 Sekunden. Du kannst Fragen offenlassen.")
-                .font(.subheadline)
-                .foregroundStyle(palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
+    private func introduction(_ answered: Int, isComplete: Bool) -> some View {
+        let today = day == .today
+        let title = today ? "Für heute fertig" : "Check-in abschließen"
+        return HStack(spacing: 14) {
+            HStack(spacing: 10) {
+                progressIndicator(answered, isComplete: isComplete)
+                VStack(alignment: .leading, spacing: 4) {
+                    if isComplete {
+                        Text(today ? "Für heute abgeschlossen" : "Check-in abgeschlossen")
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        Text("Du kannst Fragen offenlassen.")
+                            .font(.subheadline)
+                    }
+                    Text("\(answered) von \(questions.count) beantwortet")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.muted)
+                }
+            }
+            .foregroundStyle(palette.ink)
             Spacer(minLength: 0)
 
-            HStack(spacing: 10) {
-                progressIndicator(answered)
-
-                Text("\(answered) von \(questions.count) beantwortet")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.ink)
-                    .fixedSize()
+            if isComplete {
+                Button("Check-in wieder öffnen") { setComplete(false) }
+                    .buttonStyle(.bordered)
+                    .tint(palette.accent)
+            } else {
+                Button(title) { setComplete(true) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
             }
         }
         .frame(minHeight: 42)
@@ -62,10 +74,19 @@ struct MoodView: View {
         .background(palette.accentWash, in: RoundedRectangle(cornerRadius: 18))
     }
 
+    private func setComplete(_ isComplete: Bool) {
+        store.setCheckInComplete(isComplete, on: day)
+        if isComplete && day == .today && store.isCheckInComplete(on: day) {
+            completionPlayID += 1
+        } else {
+            completionPlayID = 0
+        }
+    }
+
     @ViewBuilder
-    private func progressIndicator(_ answered: Int) -> some View {
+    private func progressIndicator(_ answered: Int, isComplete: Bool) -> some View {
         Group {
-            if answered == questions.count {
+            if isComplete {
                 if day == .today && completionPlayID > 0 && !reduceMotion {
                     DaymarkAnimation(.celebration, playID: completionPlayID)
                         .frame(width: 42, height: 42)
