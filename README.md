@@ -4,11 +4,20 @@ Daymark ist eine native Mac-App für Gewohnheiten, einen kurzen täglichen Check
 
 ## Ein Blick in die App
 
+| Wochenrückblick | Tagebuchsuche |
+| --- | --- |
+| [![Wochenrückblick mit sieben Tagen, Gewohnheitszielen, Ruhetagen und einem Vorsatz](docs/screenshots/wochenrueckblick.png)](docs/screenshots/wochenrueckblick.png) | [![Tagebuchsuche nach Spaziergang mit Datumsfilter und passenden Einträgen](docs/screenshots/tagebuchsuche.png)](docs/screenshots/tagebuchsuche.png) |
+
+Die Screenshots zeigen Beispieldaten. Klick auf ein Bild, um es in voller Größe zu sehen.
+
+<details>
+<summary>Tagesblatt und Check-in ansehen</summary>
+
 | Tagesblatt | Check-in |
 | --- | --- |
 | [![Wochenband mit Fortschritt und Ja- und Nein-Schaltflächen für Gewohnheiten](docs/screenshots/tagesblatt.png)](docs/screenshots/tagesblatt.png) | [![Fünf Check-in-Fragen mit einer Antwortskala von 1 bis 6](docs/screenshots/check-in.png)](docs/screenshots/check-in.png) |
 
-Beide Screenshots zeigen Beispieldaten. Klick auf ein Bild, um es in voller Größe zu sehen.
+</details>
 
 ## Was du mit Daymark machen kannst
 
