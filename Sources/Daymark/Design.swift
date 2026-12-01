@@ -7,13 +7,13 @@ struct Palette {
         self.scheme = scheme
     }
 
-    var canvas: Color { color(0xF7F8F1, 0x1A231F) }
-    var surface: Color { color(0xFFFFFF, 0x26312C) }
-    var sidebar: Color { color(0xEDF1E8, 0x202B25) }
-    var hero: Color { color(0xE1EEDD, 0x32473B) }
-    var ink: Color { color(0x26382F, 0xF0F5ED) }
-    var muted: Color { color(0x52635A, 0xBECBBF) }
-    var line: Color { color(0xDFE7DB, 0x45554C) }
+    var canvas: Color { color(0xF7F8F1, 0x191F1C) }
+    var surface: Color { color(0xFFFFFF, 0x28312B) }
+    var sidebar: Color { color(0xEDF1E8, 0x212923) }
+    var hero: Color { color(0xE1EEDD, 0x354A3D) }
+    var ink: Color { color(0x26382F, 0xF1F4EE) }
+    var muted: Color { color(0x52635A, 0xC4CCC1) }
+    var line: Color { color(0xDFE7DB, 0x4B584E) }
     var accent: Color { color(0x28604B, 0xACD9BC) }
     var accentWash: Color { color(0xDEEFE2, 0x374D40) }
     var onAccent: Color { color(0xFFFFFF, 0x1C3225) }

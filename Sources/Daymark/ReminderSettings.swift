@@ -1,121 +1,335 @@
+import AppKit
+import Observation
 import SwiftUI
 import UserNotifications
 
 struct ReminderSettings: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @Binding var appearance: DaymarkAppearance
-    @Binding var showMenuBarExtra: Bool
-    @State private var time = Calendar.current.date(bySettingHour: 20, minute: 0, second: 0, of: .now) ?? .now
-    @State private var scheduledTime: DateComponents?
-    @State private var permissionDenied = false
-    @State private var busy = true
-    @State private var message: String?
+    @State private var draft: [ReminderTimeRow] = []
+    @State private var draftLoaded = false
+    private let scheduler = ReminderScheduler.shared
 
-    private let identifier = "daymark.daily-check-in"
+    private var draftTimes: [Int] {
+        draft.map { ReminderClock.minute(of: $0.date) }.sorted()
+    }
+
+    private var hasDuplicateTimes: Bool {
+        Set(draftTimes).count != draftTimes.count
+    }
 
     var body: some View {
         Form {
-            Section("Darstellung") {
-                Picker("Erscheinungsbild", selection: $appearance) {
-                    ForEach(DaymarkAppearance.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Toggle("Daymark in der Menüleiste anzeigen", isOn: $showMenuBarExtra)
-            }
-            Section("Tägliche Erinnerung") {
-                Text("macOS erinnert dich daran, deine Gewohnheiten und deinen Check-in einzutragen.")
+            Section("Tägliche Check-in-Erinnerungen") {
+                Text("Lege fest, wann Daymark dich an deinen Check-in erinnert.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                DatePicker("Uhrzeit", selection: $time, displayedComponents: .hourAndMinute)
-                    .disabled(busy)
-
-                HStack {
-                    Button(scheduledTime == nil ? "Aktivieren" : "Uhrzeit sichern") {
-                        Task { await schedule() }
+                if draftLoaded {
+                    ForEach($draft) { $row in
+                        HStack {
+                            DatePicker("Uhrzeit", selection: $row.date, displayedComponents: .hourAndMinute)
+                                .labelsHidden()
+                                .accessibilityLabel("Erinnerung um \(row.date.formatted(.dateTime.hour().minute().locale(Design.german)))")
+                            Spacer()
+                            Button(role: .destructive) {
+                                draft.removeAll { $0.id == row.id }
+                            } label: {
+                                Label("Uhrzeit entfernen", systemImage: "minus.circle")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Uhrzeit entfernen")
+                        }
                     }
-                    .disabled(busy || (scheduledTime == selectedTime && !permissionDenied))
 
-                    if scheduledTime != nil {
-                        Button("Ausschalten") { remove() }
-                            .disabled(busy)
+                    Button(action: addTime) {
+                        Label("Uhrzeit hinzufügen", systemImage: "plus.circle")
                     }
+
+                    if hasDuplicateTimes {
+                        Text("Wähle für jede Erinnerung eine andere Uhrzeit.")
+                            .foregroundStyle(.secondary)
+                    } else if draft.isEmpty {
+                        Text("Füge eine Uhrzeit hinzu, um Mitteilungen zu erhalten.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ProgressView().controlSize(.small)
                 }
+            }
+            .disabled(scheduler.busy)
 
-                if let message {
-                    Text(message).font(.callout)
-                } else if permissionDenied {
-                    Text("Erlaube Daymark Mitteilungen in den Systemeinstellungen unter „Mitteilungen“.")
-                        .font(.callout)
-                } else if let scheduledTime, let date = Calendar.current.date(from: scheduledTime) {
-                    Label("Aktiv · täglich um \(date.formatted(.dateTime.hour().minute().locale(Design.german))) Uhr", systemImage: "bell.badge")
-                        .font(.callout)
+            if draftLoaded {
+                Section("Mitteilungen") {
+                    status
+
+                    HStack {
+                        Button(saveTitle) {
+                            Task { await scheduler.enable(times: draftTimes) }
+                        }
+                        .disabled(scheduler.busy || draft.isEmpty || hasDuplicateTimes || !canSave)
+
+                        if scheduler.isEnabled {
+                            Button("Erinnerungen ausschalten") {
+                                Task { await scheduler.disable() }
+                            }
+                            .disabled(scheduler.busy)
+                        }
+                    }
+
+                    if scheduler.permission == .denied || scheduler.alertsDisabled {
+                        Button("Mitteilungseinstellungen öffnen", action: openNotificationSettings)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
-        .task { await load() }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active { Task { await refreshPermission() } }
+        .task { await scheduler.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await scheduler.refresh() }
+        }
+        .onChange(of: scheduler.loaded, initial: true) {
+            guard scheduler.loaded, !draftLoaded else { return }
+            draft = scheduler.times.map { ReminderTimeRow(date: ReminderClock.date(at: $0)) }
+            draftLoaded = true
         }
     }
 
-    private var selectedTime: DateComponents {
-        Calendar.current.dateComponents([.hour, .minute], from: time)
+    static func reconcileAtLaunch() {
+        Task { await ReminderScheduler.shared.refresh() }
     }
 
-    private func load() async {
-        let center = UNUserNotificationCenter.current()
-        let requests = await center.pendingNotificationRequests()
-        if let request = requests.first(where: { $0.identifier == identifier }),
-           let trigger = request.trigger as? UNCalendarNotificationTrigger {
-            let components = trigger.dateComponents
-            if let hour = components.hour, let minute = components.minute {
-                scheduledTime = DateComponents(hour: hour, minute: minute)
-                time = Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: .now) ?? .now
-            }
+    private var canSave: Bool {
+        guard scheduler.isEnabled else { return true }
+        return draftTimes != scheduler.times || scheduler.permission == .notDetermined || scheduler.error != nil
+    }
+
+    private var saveTitle: String {
+        guard scheduler.isEnabled else { return "Erinnerungen aktivieren" }
+        return scheduler.permission == .notDetermined ? "Freigabe anfordern" : "Uhrzeiten sichern"
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if let message = scheduler.error {
+            Label(message, systemImage: "exclamationmark.triangle")
+        } else if scheduler.permission == .denied {
+            Label(
+                scheduler.isEnabled
+                    ? "Deine Uhrzeiten sind gespeichert. Erlaube in macOS Mitteilungen für Daymark, damit die Erinnerungen starten."
+                    : "Erlaube Mitteilungen für Daymark in den macOS-Systemeinstellungen.",
+                systemImage: "bell.slash"
+            )
+        } else if scheduler.alertsDisabled {
+            Label("Mitteilungen sind erlaubt. Aktiviere in macOS einen Hinweisstil, wenn du Banner sehen möchtest.", systemImage: "bell")
+        } else if scheduler.isEnabled && scheduler.permission == .notDetermined {
+            Label("Die Freigabe steht noch aus. Bitte fordere sie erneut an.", systemImage: "bell.badge")
+        } else if scheduler.scheduledCount > 0 {
+            let count = scheduler.scheduledCount
+            Label(
+                count == 1 ? "Eine tägliche Erinnerung ist aktiv." : "\(count) tägliche Erinnerungen sind aktiv.",
+                systemImage: "bell.badge"
+            )
+        } else {
+            Label("Erinnerungen sind ausgeschaltet.", systemImage: "bell.slash")
         }
-        await refreshPermission()
-        busy = false
     }
 
-    private func refreshPermission() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        permissionDenied = settings.authorizationStatus == .denied
+    private func addTime() {
+        let used = Set(draftTimes)
+        let candidates = ReminderClock.defaultTimes + Array(stride(from: 0, to: ReminderClock.minutesPerDay, by: 60))
+        if let minute = candidates.first(where: { !used.contains($0) })
+            ?? (0..<ReminderClock.minutesPerDay).first(where: { !used.contains($0) }) {
+            draft.append(ReminderTimeRow(date: ReminderClock.date(at: minute)))
+        }
     }
 
-    private func schedule() async {
+    private func openNotificationSettings() {
+        guard let settings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
+        if !NSWorkspace.shared.open(settings),
+           let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
+            NSWorkspace.shared.open(application)
+        }
+    }
+}
+
+private struct ReminderTimeRow: Identifiable {
+    let id = UUID()
+    var date: Date
+}
+
+private enum ReminderClock {
+    static let minutesPerDay = 24 * 60
+    static let defaultTimes = [9 * 60, 14 * 60, 20 * 60]
+
+    static func minute(of date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+
+    static func minute(of components: DateComponents) -> Int? {
+        guard let hour = components.hour, (0..<24).contains(hour),
+              let minute = components.minute, (0..<60).contains(minute) else { return nil }
+        return hour * 60 + minute
+    }
+
+    static func date(at minute: Int) -> Date {
+        // A date without a DST transition keeps all 24 wall-clock times editable.
+        Calendar.current.date(from: DateComponents(year: 2020, month: 1, day: 15, hour: minute / 60, minute: minute % 60)) ?? .now
+    }
+
+    static func normalized(_ times: [Int]) -> [Int] {
+        Set(times.filter { (0..<minutesPerDay).contains($0) }).sorted()
+    }
+}
+
+@Observable
+@MainActor
+private final class ReminderScheduler {
+    static let shared = ReminderScheduler()
+
+    private let center = UNUserNotificationCenter.current()
+    private let defaults = UserDefaults.standard
+    private let key = "daymark.reminders"
+    private let identifier = "daymark.daily-check-in"
+
+    private(set) var permission: UNAuthorizationStatus = .notDetermined
+    private(set) var alertsDisabled = false
+    private(set) var isEnabled = false
+    private(set) var times = ReminderClock.defaultTimes
+    private(set) var scheduledCount = 0
+    private(set) var error: String?
+    private(set) var busy = false
+    private(set) var loaded = false
+
+    func refresh() async {
+        await update()
+    }
+
+    func enable(times: [Int]) async {
+        let selected = ReminderClock.normalized(times)
+        guard !busy, !selected.isEmpty, selected.count == times.count else { return }
+        persist(enabled: true, times: selected)
+        await update(requestPermission: true)
+    }
+
+    func disable() async {
+        guard !busy else { return }
+        persist(enabled: false, times: times)
+        await update()
+    }
+
+    private func persist(enabled: Bool, times: [Int]) {
+        isEnabled = enabled
+        self.times = times
+        defaults.set(["enabled": enabled, "times": times], forKey: key)
+    }
+
+    private func update(requestPermission: Bool = false) async {
+        guard !busy else { return }
         busy = true
-        message = nil
-        defer { busy = false }
+        error = nil
+        defer {
+            busy = false
+            loaded = true
+        }
 
-        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests().filter { request in
+            request.identifier == identifier || request.identifier.hasPrefix(identifier + ".")
+        }
+
+        if let saved = defaults.dictionary(forKey: key),
+           let enabled = saved["enabled"] as? Bool,
+           let savedTimes = saved["times"] as? [Int] {
+            times = ReminderClock.normalized(savedTimes)
+            isEnabled = enabled && !times.isEmpty
+        } else {
+            let existing = ReminderClock.normalized(pending.compactMap(time(of:)))
+            persist(enabled: !existing.isEmpty, times: existing.isEmpty ? ReminderClock.defaultTimes : existing)
+        }
+
+        let settings = await center.notificationSettings()
+        setPermission(settings)
+        scheduledCount = canSchedule ? pending.count : 0
+
         do {
-            guard try await center.requestAuthorization(options: [.alert, .sound]) else {
-                permissionDenied = true
-                return
+            if isEnabled && requestPermission && permission == .notDetermined {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+                setPermission(await center.notificationSettings())
             }
-            permissionDenied = false
-            let components = selectedTime
-            let content = UNMutableNotificationContent()
-            content.title = "Dein Tagesblatt"
-            content.body = "Wie lief dein Tag? Zeit für einen kurzen Check-in."
-            content.sound = .default
-            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
-            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
-            scheduledTime = components
+            try await reconcile(pending: pending)
         } catch {
-            message = "Die Erinnerung konnte nicht eingerichtet werden. Versuche es erneut."
+            setPermission(await center.notificationSettings())
+            if permission == .denied {
+                scheduledCount = 0
+            } else {
+                self.error = "Die Erinnerungen konnten nicht aktualisiert werden. Versuche es erneut."
+            }
         }
     }
 
-    private func remove() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
-        scheduledTime = nil
-        message = nil
+    private func setPermission(_ settings: UNNotificationSettings) {
+        permission = settings.authorizationStatus
+        alertsDisabled = canSchedule && settings.alertSetting != .enabled
+    }
+
+    private var canSchedule: Bool {
+        switch permission {
+        case .authorized, .provisional, .ephemeral: true
+        default: false
+        }
+    }
+
+    private func time(of request: UNNotificationRequest) -> Int? {
+        guard let trigger = request.trigger as? UNCalendarNotificationTrigger else { return nil }
+        return ReminderClock.minute(of: trigger.dateComponents)
+    }
+
+    private func reconcile(pending: [UNNotificationRequest]) async throws {
+        if !isEnabled {
+            center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
+            scheduledCount = 0
+            return
+        }
+        guard canSchedule else {
+            scheduledCount = 0
+            return
+        }
+
+        let desired = Set(times.map { identifier(for: $0) })
+        let existing = Dictionary(uniqueKeysWithValues: pending.map { ($0.identifier, $0) })
+        let obsolete = pending.map(\.identifier).filter { !desired.contains($0) }
+        var added: [String] = []
+
+        do {
+            for minute in times {
+                let key = identifier(for: minute)
+                if let request = existing[key], time(of: request) == minute, request.trigger?.repeats == true {
+                    continue
+                }
+                try await center.add(request(at: minute, identifier: key))
+                if existing[key] == nil { added.append(key) }
+            }
+        } catch {
+            center.removePendingNotificationRequests(withIdentifiers: added)
+            throw error
+        }
+
+        center.removePendingNotificationRequests(withIdentifiers: obsolete)
+        scheduledCount = desired.count
+    }
+
+    private func identifier(for minute: Int) -> String {
+        "\(identifier).\(minute)"
+    }
+
+    private func request(at minute: Int, identifier: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "Dein Check-in"
+        content.body = "Zeit für einen kurzen Blick auf deinen Tag."
+        content.sound = .default
+
+        let time = DateComponents(hour: minute / 60, minute: minute % 60)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: time, repeats: true)
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
     }
 }

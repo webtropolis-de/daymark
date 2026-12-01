@@ -1,12 +1,14 @@
 import AppKit
 import Combine
 import SwiftUI
+import UserNotifications
 
 enum WorkspacePage: String, CaseIterable, Identifiable {
     case daybook = "Tagesblatt"
     case mood = "Check-in"
     case journal = "Tagebuch"
     case history = "Verlauf"
+    case statistics = "Statistik"
 
     var id: Self { self }
 
@@ -16,6 +18,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .mood: "face.smiling"
         case .journal: "book.closed"
         case .history: "clock.arrow.circlepath"
+        case .statistics: "chart.xyaxis.line"
         }
     }
 
@@ -25,7 +28,12 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .mood: "2"
         case .journal: "3"
         case .history: "4"
+        case .statistics: "5"
         }
+    }
+
+    var showsDayControls: Bool {
+        self != .history && self != .statistics
     }
 }
 
@@ -109,8 +117,22 @@ final class WorkspaceNavigation {
 }
 
 @MainActor
-final class DaymarkLifecycle: NSObject, NSApplicationDelegate {
-    var openWindow: OpenWindowAction?
+final class DaymarkLifecycle: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private var openWindow: OpenWindowAction?
+    private var navigation: WorkspaceNavigation?
+    private var wantsCheckIn = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        ReminderSettings.reconcileAtLaunch()
+        LoginItemSettings.reconcileAtLaunch()
+    }
+
+    func connectWindow(_ action: OpenWindowAction, navigation: WorkspaceNavigation) {
+        openWindow = action
+        self.navigation = navigation
+        if wantsCheckIn { openDailyCheckIn() }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
@@ -121,6 +143,32 @@ final class DaymarkLifecycle: NSObject, NSApplicationDelegate {
         openWindow(id: WorkspaceNavigation.windowID)
         return false
     }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await openDailyCheckIn()
+    }
+
+    private func openDailyCheckIn() {
+        guard let navigation, let openWindow else {
+            wantsCheckIn = true
+            return
+        }
+        wantsCheckIn = false
+        navigation.jumpToToday(page: .mood)
+        openWindow(id: WorkspaceNavigation.windowID)
+        NSApplication.shared.activate()
+    }
 }
 
 @main
@@ -129,13 +177,14 @@ struct DaymarkApp: App {
     @NSApplicationDelegateAdaptor(DaymarkLifecycle.self) private var lifecycle
     @AppStorage("appAppearance") private var appearance: DaymarkAppearance = .light
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
+    @AppStorage("avatarSeed") private var avatarSeed = 0
     @State private var store = DaybookStore()
     @State private var navigation = WorkspaceNavigation()
 
     var body: some Scene {
         Window("Daymark", id: WorkspaceNavigation.windowID) {
-            WorkspaceView(store: store, navigation: navigation) { action in
-                lifecycle.openWindow = action
+            WorkspaceView(store: store, navigation: navigation, avatarSeed: avatarSeed) { action in
+                lifecycle.connectWindow(action, navigation: navigation)
             }
                 .frame(minWidth: 780, minHeight: 580)
                 .environment(\.locale, Design.german)
@@ -162,7 +211,7 @@ struct DaymarkApp: App {
         menuBarExtra
 
         Settings {
-            ReminderSettings(appearance: $appearance, showMenuBarExtra: $showMenuBarExtra)
+            DaymarkSettings(appearance: $appearance, showMenuBarExtra: $showMenuBarExtra, avatarSeed: $avatarSeed)
                 .environment(\.locale, Design.german)
                 .preferredColorScheme(appearance.colorScheme)
         }

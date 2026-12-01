@@ -6,11 +6,18 @@ struct WorkspaceView: View {
     @Bindable var navigation: WorkspaceNavigation
 
     let store: DaybookStore
+    let avatarSeed: Int
     let onWindowReady: (OpenWindowAction) -> Void
 
-    init(store: DaybookStore, navigation: WorkspaceNavigation, onWindowReady: @escaping (OpenWindowAction) -> Void) {
+    init(
+        store: DaybookStore,
+        navigation: WorkspaceNavigation,
+        avatarSeed: Int,
+        onWindowReady: @escaping (OpenWindowAction) -> Void
+    ) {
         self.store = store
         self.navigation = navigation
+        self.avatarSeed = avatarSeed
         self.onWindowReady = onWindowReady
     }
 
@@ -94,8 +101,18 @@ struct WorkspaceView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SettingsLink {
-                Label("Einstellungen", systemImage: "gearshape")
-                    .font(.system(size: 13, weight: .medium))
+                HStack(spacing: 8) {
+                    if avatarSeed != 0 {
+                        DaymarkAvatar(seed: avatarSeed)
+                            .frame(width: 26, height: 26)
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "gearshape")
+                            .accessibilityHidden(true)
+                    }
+                    Text("Einstellungen")
+                }
+                .font(.system(size: 13, weight: .medium))
             }
             .buttonStyle(.borderless)
             .foregroundStyle(palette.muted)
@@ -116,8 +133,8 @@ struct WorkspaceView: View {
         if navigation.page == .daybook {
             dayHeader(day, subtitle: subtitle)
         } else {
-            PageHeader(title: navigation.page.rawValue, subtitle: navigation.page == .history ? nil : subtitle) {
-                if navigation.page != .history {
+            PageHeader(title: navigation.page.rawValue, subtitle: navigation.page.showsDayControls ? subtitle : nil) {
+                if navigation.page.showsDayControls {
                     DateControls(day: $navigation.day, today: navigation.today)
                 }
             }
@@ -172,6 +189,8 @@ struct WorkspaceView: View {
                 navigation.day = $0
                 navigation.page = .daybook
             }
+        case .statistics:
+            StatisticsView(store: store, today: navigation.today)
         }
     }
 }

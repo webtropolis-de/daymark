@@ -42,10 +42,11 @@ if [[ "${DAYMARK_BUILD_IN_WORKSPACE_SANDBOX:-0}" == "1" ]]; then
 fi
 
 app="$stage/Daymark.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+animation_bundle="$app/Contents/Resources/Animations"
+mkdir -p "$app/Contents/MacOS" "$animation_bundle"
 cp -X "$resources/Info.plist" "$app/Contents/Info.plist"
 cp -X "$resources/Daymark.icns" "$app/Contents/Resources/Daymark.icns"
-cp -RX "$resources/Animations" "$app/Contents/Resources/Animations"
+cp -X "$resources"/Animations/*.png "$resources"/Animations/*.apng "$animation_bundle/"
 
 "$swiftc" -swift-version 6 -O -sdk "$sdk" -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$build_dir/.module-cache" "$@" \
