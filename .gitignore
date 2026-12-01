@@ -1,0 +1,4 @@
+/build/
+.DS_Store
+eintraege.json
+eintraege-wiederherstellung-*.json
